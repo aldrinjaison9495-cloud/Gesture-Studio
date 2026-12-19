@@ -70,6 +70,45 @@ def detect(rgb, model, mp, draw):
     return pattern(hands[0].landmark)
 
 
+def browser_camera(draw, cv2, mp):
+    import av
+    from streamlit_webrtc import webrtc_streamer, WebRtcMode
+
+    st.caption("Click START and allow camera access in your browser.")
+    st.caption("If the connection fails, try Take photo or the local OpenCV launcher.")
+    rtc = {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
+    # Optional TURN credentials supplied through Streamlit secrets.
+    try:
+        turn = st.secrets.get("turn")
+    except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
+        turn = None
+    if turn:
+        rtc["iceServers"].append({"urls": turn["urls"],
+                                  "username": turn["username"],
+                                  "credential": turn["credential"]})
+
+    def process(frame):
+        image = frame.to_ndarray(format="bgr24")
+        rgb = cv2.cvtColor(cv2.flip(image, 1), cv2.COLOR_BGR2RGB)
+        # Per-frame model avoids sharing mutable MediaPipe state across sessions.
+        with mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=1) as model:
+            bits = detect(rgb, model, mp, draw)
+        image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        name, count = classify(bits) if bits else ("No hand detected", "-")
+        cv2.rectangle(image, (0, 0), (image.shape[1], 76), (22, 31, 46), -1)
+        cv2.putText(image, str(name), (12, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7, (193, 221, 83), 2, cv2.LINE_AA)
+        cv2.putText(image, f"Raised fingers: {count} / 5", (12, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        return av.VideoFrame.from_ndarray(image, format="bgr24")
+
+    webrtc_streamer(key=f"gesture-browser-{draw}", mode=WebRtcMode.SENDRECV,
+                    rtc_configuration=rtc,
+                    media_stream_constraints={"video": {"width": {"ideal": 640},
+                        "height": {"ideal": 480}, "frameRate": {"ideal": 15}}, "audio": False},
+                    video_frame_callback=process, async_processing=True)
+
+
 def vision():
     import cv2
     import mediapipe as mp
@@ -80,10 +119,14 @@ def vision():
     draw = st.toggle("Show landmarks", True)
     Hands = mp.solutions.hands.Hands
     if mode == "Live webcam":
-        st.info("Uses the camera on the computer running Python. For a hosted app, choose Take photo.")
-        if os.getenv("GESTURE_LOCAL") != "1":
-            st.caption("For live video, start the app locally with python run_local.py.")
+        if os.getenv("GESTURE_LOCAL") == "1":
+            source = st.radio("Camera method", ["Local OpenCV", "Browser webcam"], horizontal=True)
+        else:
+            source = "Browser webcam"
+        if source == "Browser webcam":
+            browser_camera(draw, cv2, mp)
             return
+        st.info("Using the local computer camera.")
         device = st.selectbox("Camera index", [0, 1, 2])
         if not st.button("Start camera", type="primary"):
             return
